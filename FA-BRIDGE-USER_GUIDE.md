@@ -386,6 +386,12 @@ Extension poskytuje panel **Msg Watch**, který zobrazuje zprávy z běžícího
 
 ## Release Notes
 
+### 0.11.30
+
+- 🪟 **Samostatné okno na formulář:** FA s `CodeEditorMode=window` v `[mtParam]` INI otevírá script ve vlastním okně (`.fsbridge/{PID}/faform-{PID}-{FormId}.code-workspace`) a do `.fsbridge/{PID}/editor_window.txt` zapíše cestu k tomuto workspace. Příkazy z FA (`check_unsaved`, `close_file`, `check_if_open`, hledání údaje) pak zpracuje jen okno daného formuláře, společné okno `fa_scripts` jen FA v režimu záložek. Dřív každé okno zpracovávalo příkazy všech FA instancí a mohlo odpovědět okno, které script vůbec nemá.
+- 🪟 `close_file` v samostatném okně formuláře okno zavře. Po zavření poslední záložky se zavře jen aktuální okno (`workbench.action.closeWindow`), ne celý Cursor (dřív `workbench.action.quit` zavřel i ostatní okna).
+- 🔧 `check_if_open` odpovídá FA instanci, která se ptá, ne instanci podle aktivní záložky. V okně formuláře stačí, že je script otevřený v některé záložce.
+
 ### 0.11.29
 
 - 🔧 Horké klávesy FA Bridge fungují jen v Pascal editoru (kolize s doplňkem FsCode v C# souborech); odstraněna duplicitní zkratka Shift+Alt+F pro otevření panelu

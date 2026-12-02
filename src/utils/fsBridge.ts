@@ -75,6 +75,62 @@ export function getFsBridgeWorkspaceRoot(): string | null {
 }
 
 /**
+ * Režim samostatného okna na formulář (FA s CodeEditorMode=window).
+ * FA otevře script ve workspace souboru `.fsbridge/{PID}/faform-{PID}-{FormId}.code-workspace`
+ * (kořen stejný jako fa_scripts) a do `.fsbridge/{PID}/editor_window.txt` zapíše cestu k němu.
+ * Příkazy této FA instance pak zpracuje jen okno s tímto workspace souborem.
+ * Bez editor_window.txt je zpracuje společné okno (fa_scripts), nikdy okno jiného formuláře.
+ */
+export const FORM_WINDOW_PREFIX = 'faform-';
+export const EDITOR_WINDOW_FILE = 'editor_window.txt';
+
+function normalizePathKey(p: string): string {
+	return path.normalize(p).toLowerCase();
+}
+
+/** Workspace soubor tohoto okna (normalizovaný, lowercase), null když okno nemá .code-workspace */
+export function getOwnWorkspaceFileKey(): string | null {
+	const ws = vscode.workspace.workspaceFile;
+	if (!ws || ws.scheme !== 'file') {
+		return null;
+	}
+	return normalizePathKey(ws.fsPath);
+}
+
+/** True když je tohle okno samostatné okno formuláře (faform-*.code-workspace) */
+export function isFormWindow(): boolean {
+	const key = getOwnWorkspaceFileKey();
+	return !!key && path.basename(key).startsWith(FORM_WINDOW_PREFIX);
+}
+
+/** Workspace soubor, ke kterému FA instanci přiřadila (normalizovaný), null = režim záložek */
+export function readEditorWindowBinding(instanceDir: string): string | null {
+	const bindingFile = path.join(instanceDir, EDITOR_WINDOW_FILE);
+	try {
+		if (!fs.existsSync(bindingFile)) {
+			return null;
+		}
+		let content = fs.readFileSync(bindingFile, 'utf-8');
+		if (content.charCodeAt(0) === 0xFEFF) {
+			content = content.slice(1);
+		}
+		content = content.trim();
+		return content ? normalizePathKey(content) : null;
+	} catch {
+		return null;
+	}
+}
+
+/** True když má toto okno zpracovávat příkazy FA instance ve složce instanceDir */
+export function ownsFAInstance(instanceDir: string): boolean {
+	const bound = readEditorWindowBinding(instanceDir);
+	if (bound) {
+		return getOwnWorkspaceFileKey() === bound;
+	}
+	return !isFormWindow();
+}
+
+/**
  * Zkontroluje, jestli proces s daným PID existuje (Windows)
  */
 export function isProcessAlive(pid: number): boolean {

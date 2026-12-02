@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { getFsBridgeWorkspaceRoot, getFacmdPath, getFAInstanceDir, extractFormIdFromFileName } from './fsBridge';
+import { getFsBridgeWorkspaceRoot, getFacmdPath, getFAInstanceDir, extractFormIdFromFileName, ownsFAInstance, readEditorWindowBinding } from './fsBridge';
 import { hledatPodleAktUdaje } from '../commands/sendCommand';
 
 /**
@@ -75,8 +75,12 @@ export class CommandWatcher implements vscode.Disposable {
 			for (const entry of entries) {
 				// Hledej pouze složky s číselnými názvy (PID)
 				if (entry.isDirectory() && /^\d+$/.test(entry.name)) {
-					const facmdPath = path.join(fsbridgeDir, entry.name, 'facmd_from_fa.txt');
-					if (fs.existsSync(facmdPath)) {
+					const instanceDir = path.join(fsbridgeDir, entry.name);
+					const facmdPath = path.join(instanceDir, 'facmd_from_fa.txt');
+					// Každé okno Cursoru/Code pollne všechny instance. Příkaz smí převzít
+					// jen okno, které instanci obsluhuje (samostatné okno formuláře nebo
+					// společné okno fa_scripts), jinak by odpovědělo okno bez scriptu.
+					if (fs.existsSync(facmdPath) && ownsFAInstance(instanceDir)) {
 						this.processCommand(facmdPath);
 					}
 				}
@@ -397,6 +401,16 @@ export class CommandWatcher implements vscode.Disposable {
 		fs.writeFileSync(responsePath, 'OK', 'utf-8');
 		this.log('[CommandWatcher] Script zavřen');
 		
+		// Samostatné okno formuláře patří k formuláři ve FA: zavře se se scriptem
+		// i když v něm zůstaly jiné záložky (neuložené soubory editor nabídne uložit)
+		if (readEditorWindowBinding(instanceDir)) {
+			this.log('[CommandWatcher] Samostatné okno formuláře - zavírám okno');
+			setTimeout(() => {
+				vscode.commands.executeCommand('workbench.action.closeWindow');
+			}, 100);
+			return;
+		}
+
 		// Zkontroluj, zda jsou ještě nějaké otevřené záložky (počítej skutečné taby, ne viditelné editory)
 		let totalTabs = 0;
 		for (const tabGroup of vscode.window.tabGroups.all) {
@@ -405,25 +419,31 @@ export class CommandWatcher implements vscode.Disposable {
 		this.log(`[CommandWatcher] Zbývající záložky: ${totalTabs}`);
 		
 		if (totalTabs === 0) {
-			this.log('[CommandWatcher] Žádné otevřené záložky - zavírám Cursor');
+			// Zavřít jen toto okno, ne celý editor (workbench.action.quit by zavřel
+			// i samostatná okna jiných formulářů a nesouvisející projekty)
+			this.log('[CommandWatcher] Žádné otevřené záložky - zavírám okno');
 			setTimeout(() => {
-				vscode.commands.executeCommand('workbench.action.quit');
+				vscode.commands.executeCommand('workbench.action.closeWindow');
 			}, 100);
 		}
 	}
 
 	private async handleCheckIfOpen(facmdPath: string): Promise<void> {
-		const workspaceRoot = getFsBridgeWorkspaceRoot();
-		if (!workspaceRoot) {
-			return;
-		}
-
-		const instanceDir = getFAInstanceDir(workspaceRoot);
-		if (!instanceDir) {
-			return;
-		}
-
+		// Odpověď patří FA instanci, která se ptá (složka facmd_from_fa.txt),
+		// ne instanci podle aktivní záložky
+		const instanceDir = path.dirname(facmdPath);
 		const responsePath = path.join(instanceDir, 'facmd_response.txt');
+
+		// Samostatné okno formuláře: script je otevřený, když má okno jeho záložku
+		// (aktivní může být jiný soubor, např. otevřený z FA Scripts)
+		if (readEditorWindowBinding(instanceDir)) {
+			const targetScriptPath = this.readCurrentFormPath(instanceDir);
+			const isOpen = !!targetScriptPath && this.findTabByPath(targetScriptPath) !== null;
+			fs.writeFileSync(responsePath, isOpen ? 'OPEN' : 'NOT_OPEN', 'utf-8');
+			this.log(`[CommandWatcher] Okno formuláře - script ${isOpen ? 'je' : 'není'} otevřený: ${targetScriptPath}`);
+			return;
+		}
+
 		const editor = vscode.window.activeTextEditor;
 
 		if (!editor) {
@@ -475,6 +495,41 @@ export class CommandWatcher implements vscode.Disposable {
 		// Script není otevřený (nebo je otevřený jiný script)
 		fs.writeFileSync(responsePath, 'NOT_OPEN', 'utf-8');
 		this.log(`[CommandWatcher] Script není otevřený: ${filePath}`);
+	}
+
+	/** Absolutní cesta ke scriptu z current_form.txt instance, '' když chybí */
+	private readCurrentFormPath(instanceDir: string): string {
+		const currentFormFile = path.join(instanceDir, 'current_form.txt');
+		try {
+			if (!fs.existsSync(currentFormFile)) {
+				return '';
+			}
+			let content = fs.readFileSync(currentFormFile, 'utf-8');
+			if (content.charCodeAt(0) === 0xFEFF) {
+				content = content.slice(1);
+			}
+			return content.trim();
+		} catch (error) {
+			this.log(`[CommandWatcher] Chyba při čtení current_form.txt: ${error}`);
+			return '';
+		}
+	}
+
+	/** Záložka s danou cestou v tomto okně, null když není */
+	private findTabByPath(scriptPath: string): vscode.Tab | null {
+		const normalizedTargetPath = path.normalize(scriptPath).toLowerCase();
+		for (const tabGroup of vscode.window.tabGroups.all) {
+			for (const tab of tabGroup.tabs) {
+				const input = tab.input;
+				if (input instanceof vscode.TabInputText) {
+					const normalizedTabPath = path.normalize(input.uri.fsPath).toLowerCase();
+					if (normalizedTabPath === normalizedTargetPath) {
+						return tab;
+					}
+				}
+			}
+		}
+		return null;
 	}
 
 	public dispose(): void {
